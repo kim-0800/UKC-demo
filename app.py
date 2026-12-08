@@ -349,53 +349,63 @@ try:
     ) * 100
 
     # =================================================
-    # 9. 顯示目前推算水深
+        
+    # 9. 依照 UKC 裕度決定顏色
     # =================================================
 
-    st.success("潮汐資料取得成功")
+    if ukc_margin >= 15:
+        depth_bg = "#EAF7EE"
+        depth_color = "#168044"
+        safety_text = "🟢 安全"
 
-    st.caption(
-        f"目前評估位置：{location}"
-    )
+    elif ukc_margin >= 10:
+        depth_bg = "#FFF6DF"
+        depth_color = "#B7791F"
+        safety_text = "🟡 注意"
 
+    else:
+        depth_bg = "#FDECEC"
+        depth_color = "#C62828"
+        safety_text = "🔴 危險"
+
+    # 顯示目前推算水深
     st.markdown("### 目前推算水深")
 
     st.markdown(
         f"""
         <div style="
-            background-color:#eaf7ee;
-            padding:25px;
-            border-radius:15px;
-            text-align:center;
-            margin-bottom:15px;
+            background-color: {depth_bg};
+            padding: 25px;
+            border-radius: 15px;
+            text-align: center;
+            margin-bottom: 15px;
         ">
             <div style="
-                color:#267342;
-                font-size:18px;
+                color: {depth_color};
+                font-size: 18px;
             ">
                 CURRENT WATER DEPTH
             </div>
 
             <div style="
-                color:#168044;
-                font-size:48px;
-                font-weight:bold;
+                color: {depth_color};
+                font-size: 48px;
+                font-weight: bold;
             ">
                 {current_depth:.2f} m
             </div>
 
             <div style="
-                color:#555;
-                font-size:14px;
+                color: {depth_color};
+                font-size: 16px;
             ">
-                目前推算水深
+                {safety_text}
             </div>
         </div>
         """,
         unsafe_allow_html=True
     )
 
-    # =================================================
     # 10. 顯示詳細資訊
     # =================================================
 
