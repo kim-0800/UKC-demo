@@ -2,7 +2,6 @@
 import streamlit as st
 import requests
 import xml.etree.ElementTree as ET
-
 from datetime import datetime
 
 
@@ -35,11 +34,10 @@ LOCATIONS = {
     "過港隧道頂": 14.0
 }
 
-# 垂直基準尚未完成確認
-# 確認一致後才可以改成 True
+# 尚未確認垂直基準一致，因此暫停 UKC 計算
 DATUM_CONFIRMED = False
 
-# 資料超過此時間就不顯示為最新資料
+# 資料超過 30 分鐘視為過期
 MAX_DATA_AGE_MINUTES = 30
 
 
@@ -48,16 +46,12 @@ MAX_DATA_AGE_MINUTES = 30
 # ==================================================
 
 def get_tag_name(tag):
-    """
-    去除 XML namespace，
-    並統一轉換成小寫。
-    """
-
-    return tag.split("}")[-1].strip().lower()
+    """移除 XML namespace，取得真正標籤名稱。"""
+    return tag.split("}")[-1].strip()
 
 
 # ==================================================
-# 4. 取得及解析潮汐資料
+# 4. 取得潮汐資料
 # ==================================================
 
 @st.cache_data(ttl=60)
@@ -76,17 +70,23 @@ def get_tide_data():
     root = ET.fromstring(response.content)
 
     records = []
-    parse_errors = []
+    tide_item_count = 0
+    error_messages = []
 
-    # 遍歷所有 XML 節點
-    for element in root.iter():
+    # 尋找所有 Tide_Item
+    for item in root.iter():
 
-        # 讀取目前節點的直接子節點
+        if get_tag_name(item.tag) != "Tide_Item":
+            continue
+
+        tide_item_count += 1
+
+        # 讀取 Tide_Item 底下的欄位
         data = {}
 
-        for child in list(element):
+        for child in list(item):
 
-            name = get_tag_name(child.tag)
+            tag = get_tag_name(child.tag)
 
             value = (
                 child.text.strip()
@@ -94,44 +94,42 @@ def get_tide_data():
                 else ""
             )
 
-            data[name] = value
-
-        # 必須同時具有時間及相對潮位欄位
-        if (
-            "datetime" not in data
-            or "tide_ref_m" not in data
-        ):
-            continue
+            data[tag] = value
 
         try:
 
-            # 時間格式：YYYYMMDDHHMMSS
+            # 讀取時間
+            date_text = data.get("DateTime")
+
+            if not date_text:
+                raise ValueError("缺少 DateTime 欄位")
+
             date_value = datetime.strptime(
-                data["datetime"],
+                date_text,
                 "%Y%m%d%H%M%S"
             )
 
-            tide_ref = float(
-                data["tide_ref_m"]
-            )
+            # 讀取相對潮位
+            tide_ref_text = data.get("Tide_REF_m")
+
+            if not tide_ref_text:
+                raise ValueError("缺少 Tide_REF_m 欄位")
+
+            tide_ref = float(tide_ref_text)
 
             # 排除無效潮位
             if tide_ref == -999:
                 continue
 
-            # 讀取其他潮位欄位
+            # 讀取其他潮位資料
             tide_twd = None
             tide_cdl = None
 
-            if data.get("tide_twd_m"):
-                tide_twd = float(
-                    data["tide_twd_m"]
-                )
+            if data.get("Tide_TWD_m"):
+                tide_twd = float(data["Tide_TWD_m"])
 
-            if data.get("tide_cdl_m"):
-                tide_cdl = float(
-                    data["tide_cdl_m"]
-                )
+            if data.get("Tide_CDL_m"):
+                tide_cdl = float(data["Tide_CDL_m"])
 
             records.append({
                 "time": date_value,
@@ -140,48 +138,45 @@ def get_tide_data():
                 "tide_cdl": tide_cdl
             })
 
-        except (ValueError, TypeError) as error:
+        except (ValueError, TypeError, KeyError) as error:
 
-            if len(parse_errors) < 3:
-                parse_errors.append(str(error))
+            if len(error_messages) < 3:
+                error_messages.append(str(error))
 
-    # 沒有找到有效資料時，回傳詳細錯誤
+    # 如果沒有有效資料，顯示詳細錯誤
     if not records:
 
-        root_name = get_tag_name(root.tag)
-
-        child_names = [
+        root_children = [
             get_tag_name(child.tag)
             for child in list(root)
         ]
 
         raise ValueError(
-            f"找不到有效潮汐資料。"
-            f"XML 根節點：{root_name}；"
-            f"第一層節點：{child_names}；"
-            f"解析錯誤：{parse_errors}"
+            "找不到有效潮汐資料。"
+            f"XML 根節點：{get_tag_name(root.tag)}；"
+            f"第一層節點：{root_children}；"
+            f"Tide_Item 數量：{tide_item_count}；"
+            f"解析錯誤：{error_messages}"
         )
 
-    # 按照時間由舊到新排序
+    # 按照時間排序：舊資料在前，最新資料在後
     records.sort(
-        key=lambda item: item["time"]
+        key=lambda x: x["time"]
     )
 
-    # 去除重複時間紀錄
+    # 去除重複時間
     unique_records = {}
 
-    for item in records:
-        unique_records[item["time"]] = item
+    for record in records:
+        unique_records[record["time"]] = record
 
-    records = list(
-        unique_records.values()
-    )
+    records = list(unique_records.values())
 
     return records
 
 
 # ==================================================
-# 5. 航道及船舶設定
+# 5. 航道與船舶資料
 # ==================================================
 
 st.subheader("航道與船舶資料")
@@ -192,7 +187,7 @@ with col1:
 
     location = st.selectbox(
         "選擇評估位置",
-        options=list(LOCATIONS.keys())
+        list(LOCATIONS.keys())
     )
 
     reference_depth = LOCATIONS[location]
@@ -207,11 +202,12 @@ with col2:
         step=0.1
     )
 
+
 st.divider()
 
 
 # ==================================================
-# 6. 潮汐資訊
+# 6. 即時潮汐資訊
 # ==================================================
 
 st.subheader("即時潮汐資訊")
@@ -235,32 +231,32 @@ try:
     # 資料時間檢查
     # ------------------------------------------------
 
-    now = datetime.now()
+    current_time = datetime.now()
 
     data_age = (
-        now - tide_time
+        current_time - tide_time
     ).total_seconds() / 60
 
     if data_age < -5:
 
         st.warning(
-            "資料時間晚於目前系統時間，"
-            "請檢查資料來源時間與時區。"
+            "資料時間晚於系統時間，請確認資料來源時區。"
         )
 
     elif data_age > MAX_DATA_AGE_MINUTES:
 
         st.warning(
             f"潮汐資料可能已過期，"
-            f"距離資料時間約 {data_age:.0f} 分鐘。"
+            f"資料距今約 {data_age:.0f} 分鐘。"
         )
 
     else:
 
         st.success("潮汐資料取得成功")
 
+
     # ------------------------------------------------
-    # 漲潮及退潮判斷
+    # 漲潮與退潮判斷
     # ------------------------------------------------
 
     if len(records) >= 2:
@@ -268,8 +264,7 @@ try:
         previous = records[-2]
 
         difference = (
-            latest["tide_ref"]
-            - previous["tide_ref"]
+            latest["tide_ref"] - previous["tide_ref"]
         )
 
         if difference > 0.01:
@@ -288,8 +283,9 @@ try:
 
         tide_status = "資料不足，無法判斷"
 
+
     # ------------------------------------------------
-    # 顯示潮汐資料
+    # 顯示潮汐資訊
     # ------------------------------------------------
 
     col1, col2, col3 = st.columns(3)
@@ -311,16 +307,34 @@ try:
 
     st.caption(
         "潮汐資料時間："
-        + tide_time.strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
+        + tide_time.strftime("%Y-%m-%d %H:%M:%S")
     )
 
     st.caption(
         f"目前取得 {len(records)} 筆有效潮汐紀錄"
     )
 
+    # 顯示潮位資料來源的其他欄位
+    with st.expander("查看潮汐原始數值"):
+
+        st.write(
+            "Tide_REF_m：",
+            latest["tide_ref"]
+        )
+
+        st.write(
+            "Tide_TWD_m：",
+            latest["tide_twd"]
+        )
+
+        st.write(
+            "Tide_CDL_m：",
+            latest["tide_cdl"]
+        )
+
+
     st.divider()
+
 
     # ==================================================
     # 7. UKC 安全評估
@@ -333,15 +347,15 @@ try:
         st.warning(
             "目前尚未確認潮位資料與航道水深圖"
             "使用相同的垂直基準，"
-            "暫不計算可用總水深及 UKC 安全等級。"
+            "因此暫不計算可用總水深及 UKC 安全等級。"
         )
 
         st.info(
-            "潮汐資料已可獨立顯示。"
-            "完成高程基準確認後即可啟用 UKC 評估。"
+            "潮汐資料已獨立取得。"
+            "完成高程基準確認後即可啟用 UKC 計算。"
         )
 
-    elif data_age > MAX_DATA_AGE_MINUTES or data_age < -5:
+    elif data_age < -5 or data_age > MAX_DATA_AGE_MINUTES:
 
         st.error(
             "潮汐資料時間異常或已過期，"
@@ -351,26 +365,4 @@ try:
     else:
 
         # 可用總水深
-        available_depth = (
-            reference_depth + tide_level
-        )
-
-        # UKC 裕度
-        ukc_margin = (
-            (available_depth - draft) / draft
-        ) * 100
-
-        col1, col2 = st.columns(2)
-
-        col1.metric(
-            "可用總水深",
-            f"{available_depth:.2f} m"
-        )
-
-        col2.metric(
-            "UKC 裕度",
-            f"{ukc_margin:.1f}%"
-        )
-
-        # 安全等級
-        if ukc_ma
+        available_depth
