@@ -2,11 +2,13 @@
 import streamlit as st
 import requests
 import xml.etree.ElementTree as ET
+
 from datetime import datetime
 
-# =====================================
+
+# ==================================================
 # 1. 頁面設定
-# =====================================
+# ==================================================
 
 st.set_page_config(
     page_title="高雄港 UKC 動態評估系統",
@@ -17,9 +19,15 @@ st.set_page_config(
 st.title("🚢 高雄港 UKC 動態評估系統")
 st.caption("Kaohsiung Port Under Keel Clearance Demo")
 
-# =====================================
-# 2. 航道設定
-# =====================================
+
+# ==================================================
+# 2. 基本設定
+# ==================================================
+
+TIDE_URL = (
+    "https://isohe.ihmt.gov.tw/"
+    "opendata/Tide?port=KH&format=XML"
+)
 
 LOCATIONS = {
     "一港口": 12.5,
@@ -27,26 +35,40 @@ LOCATIONS = {
     "過港隧道頂": 14.0
 }
 
-TIDE_URL = (
-    "https://isohe.ihmt.gov.tw/"
-    "opendata/Tide?port=KH&format=XML"
-)
-
-# 尚未確認潮位與航道水深的垂直基準
-# 確認一致後才能改成 True
+# 垂直基準尚未完成確認
+# 確認一致後才可以改成 True
 DATUM_CONFIRMED = False
 
+# 資料超過此時間就不顯示為最新資料
+MAX_DATA_AGE_MINUTES = 30
 
-# =====================================
-# 3. 取得潮汐 XML 資料
-# =====================================
+
+# ==================================================
+# 3. XML 標籤名稱處理
+# ==================================================
+
+def get_tag_name(tag):
+    """
+    去除 XML namespace，
+    並統一轉換成小寫。
+    """
+
+    return tag.split("}")[-1].strip().lower()
+
+
+# ==================================================
+# 4. 取得及解析潮汐資料
+# ==================================================
 
 @st.cache_data(ttl=60)
 def get_tide_data():
 
     response = requests.get(
         TIDE_URL,
-        timeout=15
+        timeout=20,
+        headers={
+            "User-Agent": "Mozilla/5.0"
+        }
     )
 
     response.raise_for_status()
@@ -54,72 +76,113 @@ def get_tide_data():
     root = ET.fromstring(response.content)
 
     records = []
+    parse_errors = []
 
-    # 尋找每一筆 Tide_Item
-    for item in root.iter():
+    # 遍歷所有 XML 節點
+    for element in root.iter():
 
-        if item.tag.split("}")[-1] != "Tide_Item":
-            continue
-
+        # 讀取目前節點的直接子節點
         data = {}
 
-        # 讀取 Tide_Item 底下的欄位
-        for child in item:
+        for child in list(element):
 
-            tag = child.tag.split("}")[-1]
+            name = get_tag_name(child.tag)
 
-            data[tag] = (
+            value = (
                 child.text.strip()
                 if child.text
-                else None
+                else ""
             )
+
+            data[name] = value
+
+        # 必須同時具有時間及相對潮位欄位
+        if (
+            "datetime" not in data
+            or "tide_ref_m" not in data
+        ):
+            continue
 
         try:
 
             # 時間格式：YYYYMMDDHHMMSS
             date_value = datetime.strptime(
-                data["DateTime"],
+                data["datetime"],
                 "%Y%m%d%H%M%S"
             )
 
-            tide_twd = float(data["Tide_TWD_m"])
-            tide_cdl = float(data["Tide_CDL_m"])
-            tide_ref = float(data["Tide_REF_m"])
+            tide_ref = float(
+                data["tide_ref_m"]
+            )
 
-            # 排除 API 無效資料
-            if (
-                tide_twd == -999
-                or tide_cdl == -999
-                or tide_ref == -999
-            ):
+            # 排除無效潮位
+            if tide_ref == -999:
                 continue
+
+            # 讀取其他潮位欄位
+            tide_twd = None
+            tide_cdl = None
+
+            if data.get("tide_twd_m"):
+                tide_twd = float(
+                    data["tide_twd_m"]
+                )
+
+            if data.get("tide_cdl_m"):
+                tide_cdl = float(
+                    data["tide_cdl_m"]
+                )
 
             records.append({
                 "time": date_value,
+                "tide_ref": tide_ref,
                 "tide_twd": tide_twd,
-                "tide_cdl": tide_cdl,
-                "tide_ref": tide_ref
+                "tide_cdl": tide_cdl
             })
 
-        except (KeyError, ValueError, TypeError):
-            continue
+        except (ValueError, TypeError) as error:
 
+            if len(parse_errors) < 3:
+                parse_errors.append(str(error))
+
+    # 沒有找到有效資料時，回傳詳細錯誤
     if not records:
+
+        root_name = get_tag_name(root.tag)
+
+        child_names = [
+            get_tag_name(child.tag)
+            for child in list(root)
+        ]
+
         raise ValueError(
-            "XML 中找不到有效的 Tide_Item 潮汐資料。"
+            f"找不到有效潮汐資料。"
+            f"XML 根節點：{root_name}；"
+            f"第一層節點：{child_names}；"
+            f"解析錯誤：{parse_errors}"
         )
 
-    # 依時間由舊到新排序
+    # 按照時間由舊到新排序
     records.sort(
-        key=lambda x: x["time"]
+        key=lambda item: item["time"]
+    )
+
+    # 去除重複時間紀錄
+    unique_records = {}
+
+    for item in records:
+        unique_records[item["time"]] = item
+
+    records = list(
+        unique_records.values()
     )
 
     return records
 
 
-# =====================================
-# 4. 船舶與航道設定
-# =====================================
+# ==================================================
+# 5. 航道及船舶設定
+# ==================================================
 
 st.subheader("航道與船舶資料")
 
@@ -129,7 +192,7 @@ with col1:
 
     location = st.selectbox(
         "選擇評估位置",
-        list(LOCATIONS.keys())
+        options=list(LOCATIONS.keys())
     )
 
     reference_depth = LOCATIONS[location]
@@ -147,15 +210,16 @@ with col2:
 st.divider()
 
 
-# =====================================
-# 5. 即時潮汐資訊
-# =====================================
+# ==================================================
+# 6. 潮汐資訊
+# ==================================================
 
 st.subheader("即時潮汐資訊")
 
 if st.button("🔄 重新取得潮汐資料"):
 
     get_tide_data.clear()
+
 
 try:
 
@@ -167,9 +231,37 @@ try:
     tide_level = latest["tide_ref"]
     tide_time = latest["time"]
 
-    # =================================
-    # 6. 漲潮與退潮判斷
-    # =================================
+    # ------------------------------------------------
+    # 資料時間檢查
+    # ------------------------------------------------
+
+    now = datetime.now()
+
+    data_age = (
+        now - tide_time
+    ).total_seconds() / 60
+
+    if data_age < -5:
+
+        st.warning(
+            "資料時間晚於目前系統時間，"
+            "請檢查資料來源時間與時區。"
+        )
+
+    elif data_age > MAX_DATA_AGE_MINUTES:
+
+        st.warning(
+            f"潮汐資料可能已過期，"
+            f"距離資料時間約 {data_age:.0f} 分鐘。"
+        )
+
+    else:
+
+        st.success("潮汐資料取得成功")
+
+    # ------------------------------------------------
+    # 漲潮及退潮判斷
+    # ------------------------------------------------
 
     if len(records) >= 2:
 
@@ -196,11 +288,9 @@ try:
 
         tide_status = "資料不足，無法判斷"
 
-    # =================================
-    # 7. 顯示潮汐資訊
-    # =================================
-
-    st.success("潮汐資料取得成功")
+    # ------------------------------------------------
+    # 顯示潮汐資料
+    # ------------------------------------------------
 
     col1, col2, col3 = st.columns(3)
 
@@ -221,14 +311,20 @@ try:
 
     st.caption(
         "潮汐資料時間："
-        + tide_time.strftime("%Y-%m-%d %H:%M:%S")
+        + tide_time.strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+    )
+
+    st.caption(
+        f"目前取得 {len(records)} 筆有效潮汐紀錄"
     )
 
     st.divider()
 
-    # =================================
-    # 8. UKC 安全評估
-    # =================================
+    # ==================================================
+    # 7. UKC 安全評估
+    # ==================================================
 
     st.subheader("UKC 安全評估")
 
@@ -236,13 +332,20 @@ try:
 
         st.warning(
             "目前尚未確認潮位資料與航道水深圖"
-            "使用相同的垂直基準，因此暫不計算"
-            "可用總水深及 UKC 安全等級。"
+            "使用相同的垂直基準，"
+            "暫不計算可用總水深及 UKC 安全等級。"
         )
 
         st.info(
-            "目前已成功取得潮汐資料，"
-            "待完成高程基準確認後即可啟用 UKC 計算。"
+            "潮汐資料已可獨立顯示。"
+            "完成高程基準確認後即可啟用 UKC 評估。"
+        )
+
+    elif data_age > MAX_DATA_AGE_MINUTES or data_age < -5:
+
+        st.error(
+            "潮汐資料時間異常或已過期，"
+            "暫停 UKC 評估。"
         )
 
     else:
@@ -252,7 +355,7 @@ try:
             reference_depth + tide_level
         )
 
-        # UKC 裕度百分比
+        # UKC 裕度
         ukc_margin = (
             (available_depth - draft) / draft
         ) * 100
@@ -270,54 +373,4 @@ try:
         )
 
         # 安全等級
-        if ukc_margin >= 15:
-
-            st.success(
-                "🟢 安全：UKC 裕度達 15% 以上"
-            )
-
-        elif ukc_margin >= 10:
-
-            st.warning(
-                "🟡 注意：UKC 裕度介於 10% 至 15%"
-            )
-
-        else:
-
-            st.error(
-                "🔴 危險：UKC 裕度低於 10%"
-            )
-
-
-# =====================================
-# 9. 錯誤處理
-# =====================================
-
-except requests.RequestException:
-
-    st.error(
-        "目前無法連線至高雄港潮汐資料來源，"
-        "請稍後重新嘗試。"
-    )
-
-except Exception as error:
-
-    st.error(
-        "目前無法取得有效潮汐資料。"
-    )
-
-    st.caption(
-        f"錯誤資訊：{error}"
-    )
-
-
-# =====================================
-# 10. 系統說明
-# =====================================
-
-st.divider()
-
-st.caption(
-    "本系統為 Demo 展示用途，"
-    "並非正式航行安全或引水決策依據。"
-)
+        if ukc_ma
