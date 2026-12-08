@@ -350,7 +350,7 @@ try:
 
     # =================================================
         
-    # 9. 依照 UKC 裕度決定顏色
+    # 9. 依照 UKC 裕度決定顏色並顯示水深
     # =================================================
 
     if ukc_margin >= 15:
@@ -368,41 +368,23 @@ try:
         depth_color = "#C62828"
         safety_text = "🔴 危險"
 
-    # 顯示目前推算水深
     st.markdown("### 目前推算水深")
 
+    # 使用單行 HTML，避免 Markdown 將縮排誤判為程式碼
+    html_card = (
+        f'<div style="background-color:{depth_bg};'
+        f'padding:25px;border-radius:15px;'
+        f'text-align:center;margin-bottom:15px;">'
+        f'<div style="color:{depth_color};font-size:18px;">'
+        f'CURRENT WATER DEPTH</div>'
+        f'<div style="color:{depth_color};font-size:48px;'
+        f'font-weight:bold;">{current_depth:.2f} m</div>'
+        f'<div style="color:{depth_color};font-size:16px;">'
+        f'{safety_text}</div></div>'
+    )
+
     st.markdown(
-        f"""
-        <div style="
-            background-color: {depth_bg};
-            padding: 25px;
-            border-radius: 15px;
-            text-align: center;
-            margin-bottom: 15px;
-        ">
-            <div style="
-                color: {depth_color};
-                font-size: 18px;
-            ">
-                CURRENT WATER DEPTH
-            </div>
-
-            <div style="
-                color: {depth_color};
-                font-size: 48px;
-                font-weight: bold;
-            ">
-                {current_depth:.2f} m
-            </div>
-
-            <div style="
-                color: {depth_color};
-                font-size: 16px;
-            ">
-                {safety_text}
-            </div>
-        </div>
-        """,
+        html_card,
         unsafe_allow_html=True
     )
 
