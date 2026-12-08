@@ -365,4 +365,89 @@ try:
     else:
 
         # 可用總水深
-        available_depth
+        available_depth = (
+            reference_depth + tide_level
+        )
+
+        # UKC 裕度百分比
+        ukc_margin = (
+            (available_depth - draft) / draft
+        ) * 100
+
+        col1, col2 = st.columns(2)
+
+        col1.metric(
+            "可用總水深",
+            f"{available_depth:.2f} m"
+        )
+
+        col2.metric(
+            "UKC 裕度",
+            f"{ukc_margin:.1f}%"
+        )
+
+        # 安全等級判斷
+        if ukc_margin >= 15:
+
+            st.success(
+                "🟢 安全：UKC 裕度達 15% 以上"
+            )
+
+        elif ukc_margin >= 10:
+
+            st.warning(
+                "🟡 注意：UKC 裕度介於 10% 至 15%"
+            )
+
+        else:
+
+            st.error(
+                "🔴 危險：UKC 裕度低於 10%"
+            )
+
+
+# ==================================================
+# 8. 錯誤處理
+# ==================================================
+
+except requests.RequestException as error:
+
+    st.error(
+        "目前無法連線至高雄港潮汐資料來源。"
+    )
+
+    st.caption(
+        f"連線錯誤：{error}"
+    )
+
+except ET.ParseError as error:
+
+    st.error(
+        "潮汐 XML 格式解析失敗。"
+    )
+
+    st.caption(
+        f"XML 錯誤：{error}"
+    )
+
+except Exception as error:
+
+    st.error(
+        "目前無法取得有效潮汐資料。"
+    )
+
+    st.caption(
+        f"錯誤資訊：{error}"
+    )
+
+
+# ==================================================
+# 9. 系統說明
+# ==================================================
+
+st.divider()
+
+st.caption(
+    "本系統為 Demo 展示用途，"
+    "並非正式航行安全或引水決策依據。"
+)
